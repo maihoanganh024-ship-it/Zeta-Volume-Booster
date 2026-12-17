@@ -2,6 +2,7 @@ package com.volumebooster.app.ui.main
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,12 +57,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -81,17 +84,23 @@ import com.volumebooster.app.R
 import com.volumebooster.app.audio.BoostSafetyLevel
 import com.volumebooster.app.audio.BoosterState
 import com.volumebooster.app.audio.SystemVolumeState
+import com.volumebooster.app.ui.theme.AccentPreset
+import com.volumebooster.app.ui.theme.BackgroundMode
 import com.volumebooster.app.ui.theme.BoostAmber
 import com.volumebooster.app.ui.theme.BoostCyan
 import com.volumebooster.app.ui.theme.BoostGreen
 import com.volumebooster.app.ui.theme.BoostOffColor
 import com.volumebooster.app.ui.theme.BoostRed
+import com.volumebooster.app.ui.theme.CustomThemeRepository
+import com.volumebooster.app.ui.theme.CustomThemeState
 import com.volumebooster.app.ui.theme.DarkBackground
 import com.volumebooster.app.ui.theme.DarkOutline
 import com.volumebooster.app.ui.theme.DarkSurface
 import com.volumebooster.app.ui.theme.DarkSurfaceVariant
+import com.volumebooster.app.ui.theme.NeonPurple
 import com.volumebooster.app.ui.theme.TextPrimary
 import com.volumebooster.app.ui.theme.TextSecondary
+import com.volumebooster.app.ui.theme.ZetaSakuraPink
 import com.volumebooster.app.update.VersionComparator
 import java.util.Locale
 import kotlin.math.cos
@@ -105,6 +114,9 @@ fun VolumeBoosterScreen(
     val boosterState by viewModel.boosterState.collectAsStateWithLifecycle()
     val volumeState by viewModel.systemVolumeState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val themeState by viewModel.themeState.collectAsStateWithLifecycle()
+    val themeError by viewModel.themeError.collectAsStateWithLifecycle()
+
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -112,6 +124,7 @@ fun VolumeBoosterScreen(
     var pendingBoostPercent by remember { mutableStateOf<Int?>(null) }
     var showLimitDialog by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var showThemeDialog by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -122,6 +135,14 @@ fun VolumeBoosterScreen(
             viewModel.enableOrUpdateBoost(pending)
         } else {
             viewModel.toggleBoost()
+        }
+    }
+
+    val wallpaperPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importCustomWallpaper(uri)
         }
     }
 
@@ -166,6 +187,7 @@ fun VolumeBoosterScreen(
         boosterState = boosterState,
         volumeState = volumeState,
         updateState = updateState,
+        themeState = themeState,
         onToggleBoost = {
             if (boosterState.isEnabled) {
                 viewModel.disableBoost()
@@ -190,6 +212,7 @@ fun VolumeBoosterScreen(
         onSystemVolumeChanged = viewModel::setSystemVolumePercent,
         onToggleMute = viewModel::toggleMute,
         onOpenLimitSettings = { showLimitDialog = true },
+        onOpenThemeDialog = { showThemeDialog = true },
         onOpenUpdateDialog = { showUpdateDialog = true },
     )
 
@@ -229,6 +252,21 @@ fun VolumeBoosterScreen(
         )
     }
 
+    if (showThemeDialog) {
+        ThemeSettingsDialog(
+            themeState = themeState,
+            errorMessage = themeError,
+            onSelectMode = viewModel::setBackgroundMode,
+            onPickPhoto = { wallpaperPickerLauncher.launch("image/*") },
+            onDimChanged = viewModel::setDimAlpha,
+            onBlurChanged = viewModel::setBlurRadiusDp,
+            onCardOpacityChanged = viewModel::setCardOpacity,
+            onAccentSelected = viewModel::setAccentPreset,
+            onReset = viewModel::resetTheme,
+            onDismiss = { showThemeDialog = false },
+        )
+    }
+
     if (showUpdateDialog) {
         UpdateManagerDialog(
             updateState = updateState,
@@ -253,96 +291,225 @@ fun VolumeBoosterContent(
     boosterState: BoosterState,
     volumeState: SystemVolumeState,
     updateState: UpdateUiState = UpdateUiState(),
+    themeState: CustomThemeState = CustomThemeState(),
     onToggleBoost: () -> Unit,
     onPresetSelected: (Int) -> Unit,
     onBoostSliderChanged: (Int) -> Unit,
     onSystemVolumeChanged: (Int) -> Unit,
     onToggleMute: () -> Unit,
     onOpenLimitSettings: () -> Unit,
+    onOpenThemeDialog: () -> Unit = {},
     onOpenUpdateDialog: () -> Unit = {},
 ) {
-    val targetAccent = when (boosterState.safetyLevel) {
-        BoostSafetyLevel.OFF -> BoostOffColor
-        BoostSafetyLevel.NORMAL -> BoostCyan
-        BoostSafetyLevel.CAUTION -> BoostAmber
-        BoostSafetyLevel.HIGH -> BoostRed
-    }
+    val targetAccent = resolveAccentColor(boosterState.safetyLevel, themeState.accentPreset)
     val accentColor by animateColorAsState(
         targetValue = targetAccent,
         animationSpec = tween(durationMillis = 320),
         label = "accentColor",
     )
 
-    Column(
+    val hasWallpaper = themeState.hasWallpaper
+    val cardContainerColor = if (hasWallpaper) {
+        DarkSurface.copy(alpha = themeState.cardOpacity)
+    } else {
+        DarkSurface
+    }
+    val cardBorderColor = if (hasWallpaper) {
+        Color.White.copy(alpha = 0.16f)
+    } else {
+        DarkOutline
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkBackground)
-            .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .background(DarkBackground),
     ) {
-        TopHeader(
-            isRunning = boosterState.isEnabled && boosterState.isServiceRunning,
-            maxLimit = boosterState.maxBoostLimit,
-            accentColor = accentColor,
-            onOpenLimitSettings = onOpenLimitSettings,
-        )
+        ThemeBackgroundLayer(themeState = themeState)
 
-        AnimatedVisibility(visible = updateState.availableRelease != null) {
-            updateState.availableRelease?.let { release ->
-                UpdateAvailableBanner(
-                    versionTag = release.tagName,
-                    onClick = onOpenUpdateDialog,
-                )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            TopHeader(
+                isRunning = boosterState.isEnabled && boosterState.isServiceRunning,
+                maxLimit = boosterState.maxBoostLimit,
+                accentColor = accentColor,
+                cardColor = cardContainerColor,
+                borderColor = cardBorderColor,
+                onOpenThemeDialog = onOpenThemeDialog,
+                onOpenLimitSettings = onOpenLimitSettings,
+            )
+
+            AnimatedVisibility(visible = updateState.availableRelease != null) {
+                updateState.availableRelease?.let { release ->
+                    UpdateAvailableBanner(
+                        versionTag = release.tagName,
+                        onClick = onOpenUpdateDialog,
+                    )
+                }
             }
-        }
 
-        BoostDialCard(
-            boosterState = boosterState,
-            accentColor = accentColor,
-            onToggleBoost = onToggleBoost,
-        )
+            BoostDialCard(
+                boosterState = boosterState,
+                accentColor = accentColor,
+                cardColor = cardContainerColor,
+                borderColor = cardBorderColor,
+                onToggleBoost = onToggleBoost,
+            )
 
-        AnimatedVisibility(visible = boosterState.errorMessage != null) {
-            boosterState.errorMessage?.let { error ->
+            AnimatedVisibility(visible = boosterState.errorMessage != null) {
+                boosterState.errorMessage?.let { error ->
+                    StatusBanner(
+                        title = "Không thể kích hoạt khuếch đại",
+                        message = error,
+                        accentColor = BoostRed,
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = boosterState.safetyLevel == BoostSafetyLevel.HIGH) {
                 StatusBanner(
-                    title = "Không thể kích hoạt khuếch đại",
-                    message = error,
-                    accentColor = BoostRed,
+                    title = "Cảnh báo mức âm lượng cao",
+                    message = "Khuếch đại trên 65% kéo dài có thể gây rè loa hoặc ảnh hưởng thính giác khi đeo tai nghe.",
+                    accentColor = BoostAmber,
                 )
             }
-        }
 
-        AnimatedVisibility(visible = boosterState.safetyLevel == BoostSafetyLevel.HIGH) {
-            StatusBanner(
-                title = "Cảnh báo mức âm lượng cao",
-                message = "Khuếch đại trên 65% kéo dài có thể gây rè loa hoặc ảnh hưởng thính giác khi đeo tai nghe.",
-                accentColor = BoostAmber,
+            BoostControlCard(
+                boosterState = boosterState,
+                accentColor = accentColor,
+                cardColor = cardContainerColor,
+                borderColor = cardBorderColor,
+                onBoostSliderChanged = onBoostSliderChanged,
+                onPresetSelected = onPresetSelected,
+            )
+
+            SystemVolumeCard(
+                volumeState = volumeState,
+                cardColor = cardContainerColor,
+                borderColor = cardBorderColor,
+                onSystemVolumeChanged = onSystemVolumeChanged,
+                onToggleMute = onToggleMute,
+            )
+
+            ThemeQuickCard(
+                themeState = themeState,
+                accentColor = accentColor,
+                cardColor = cardContainerColor,
+                borderColor = cardBorderColor,
+                onOpenThemeDialog = onOpenThemeDialog,
+            )
+
+            UpdateCard(
+                updateState = updateState,
+                cardColor = cardContainerColor,
+                borderColor = cardBorderColor,
+                onOpenUpdateDialog = onOpenUpdateDialog,
+            )
+
+            BackgroundServiceHintCard(
+                isServiceRunning = boosterState.isServiceRunning,
+                cardColor = if (hasWallpaper) {
+                    DarkSurfaceVariant.copy(alpha = (themeState.cardOpacity * 0.85f).coerceIn(0.35f, 0.9f))
+                } else {
+                    DarkSurfaceVariant.copy(alpha = 0.65f)
+                },
+                borderColor = cardBorderColor.copy(alpha = 0.7f),
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+private fun resolveAccentColor(
+    safetyLevel: BoostSafetyLevel,
+    accentPreset: AccentPreset,
+): Color {
+    if (safetyLevel == BoostSafetyLevel.HIGH) return BoostRed
+    if (accentPreset == AccentPreset.AUTO) {
+        return when (safetyLevel) {
+            BoostSafetyLevel.OFF -> BoostOffColor
+            BoostSafetyLevel.NORMAL -> BoostCyan
+            BoostSafetyLevel.CAUTION -> BoostAmber
+            BoostSafetyLevel.HIGH -> BoostRed
+        }
+    }
+    val presetColor = presetDisplayColor(accentPreset)
+    return if (safetyLevel == BoostSafetyLevel.OFF) {
+        presetColor.copy(alpha = 0.65f)
+    } else {
+        presetColor
+    }
+}
+
+private fun presetDisplayColor(preset: AccentPreset): Color = when (preset) {
+    AccentPreset.AUTO -> BoostCyan
+    AccentPreset.ZETA_SAKURA -> ZetaSakuraPink
+    AccentPreset.CYBER_CYAN -> BoostCyan
+    AccentPreset.NEON_PURPLE -> NeonPurple
+    AccentPreset.EMERALD -> BoostGreen
+}
+
+@Composable
+private fun ThemeBackgroundLayer(themeState: CustomThemeState) {
+    if (!themeState.hasWallpaper) return
+
+    val context = LocalContext.current
+    val useNativeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val blurModifier = if (useNativeBlur && themeState.blurRadiusDp > 0.5f) {
+        Modifier.blur(themeState.blurRadiusDp.dp)
+    } else {
+        Modifier
+    }
+
+    val blurBucket = if (useNativeBlur) 0 else themeState.blurRadiusDp.roundToInt()
+
+    val bitmap = remember(
+        themeState.backgroundMode,
+        themeState.customImagePath,
+        themeState.customImageVersion,
+        blurBucket,
+    ) {
+        val raw = when (themeState.backgroundMode) {
+            BackgroundMode.ZETA_PRESET -> runCatching {
+                BitmapFactory.decodeResource(context.resources, R.drawable.zeta_wallpaper)
+            }.getOrNull()
+
+            BackgroundMode.CUSTOM_PHOTO -> themeState.customImagePath?.let { path ->
+                runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+            }
+
+            BackgroundMode.DEFAULT_DARK -> null
+        }
+        if (raw != null && !useNativeBlur && blurBucket > 0) {
+            CustomThemeRepository.createSoftBlurredBitmap(raw, blurBucket.toFloat())
+        } else {
+            raw
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(blurModifier),
             )
         }
-
-        BoostControlCard(
-            boosterState = boosterState,
-            accentColor = accentColor,
-            onBoostSliderChanged = onBoostSliderChanged,
-            onPresetSelected = onPresetSelected,
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = themeState.dimAlpha)),
         )
-
-        SystemVolumeCard(
-            volumeState = volumeState,
-            onSystemVolumeChanged = onSystemVolumeChanged,
-            onToggleMute = onToggleMute,
-        )
-
-        UpdateCard(
-            updateState = updateState,
-            onOpenUpdateDialog = onOpenUpdateDialog,
-        )
-
-        BackgroundServiceHintCard(isServiceRunning = boosterState.isServiceRunning)
-
-        Spacer(modifier = Modifier.height(8.dp))
     }
 }
 
@@ -351,6 +518,9 @@ private fun TopHeader(
     isRunning: Boolean,
     maxLimit: Int,
     accentColor: Color,
+    cardColor: Color,
+    borderColor: Color,
+    onOpenThemeDialog: () -> Unit,
     onOpenLimitSettings: () -> Unit,
 ) {
     Row(
@@ -361,22 +531,23 @@ private fun TopHeader(
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Image(
                 painter = painterResource(id = R.drawable.zeta_avatar),
                 contentDescription = "Zeta Volume Booster Avatar",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(46.dp)
                     .clip(CircleShape)
-                    .border(2.dp, accentColor, CircleShape),
+                    .border(2.dp, accentColor, CircleShape)
+                    .clickable(onClick = onOpenThemeDialog),
             )
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = "Zeta Volume Booster",
                     color = TextPrimary,
-                    fontSize = 19.sp,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -392,7 +563,7 @@ private fun TopHeader(
                             .background(if (isRunning) BoostGreen else BoostOffColor),
                     )
                     Text(
-                        text = if (isRunning) "Đang chạy nền toàn hệ thống" else "Đang tắt",
+                        text = if (isRunning) "Đang chạy nền" else "Đang tắt",
                         color = if (isRunning) BoostGreen else TextSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -405,29 +576,369 @@ private fun TopHeader(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        Surface(
-            onClick = onOpenLimitSettings,
-            shape = RoundedCornerShape(12.dp),
-            color = DarkSurface,
-            border = BorderStroke(1.dp, DarkOutline),
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Surface(
+                onClick = onOpenThemeDialog,
+                shape = RoundedCornerShape(12.dp),
+                color = cardColor,
+                border = BorderStroke(1.dp, borderColor),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "Theme",
+                        color = TextSecondary,
+                        fontSize = 10.sp,
+                    )
+                    Text(
+                        text = "Nền",
+                        color = accentColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onOpenLimitSettings,
+                shape = RoundedCornerShape(12.dp),
+                color = cardColor,
+                border = BorderStroke(1.dp, borderColor),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    Text(
+                        text = "Giới hạn",
+                        color = TextSecondary,
+                        fontSize = 10.sp,
+                    )
+                    Text(
+                        text = "+$maxLimit%",
+                        color = accentColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeQuickCard(
+    themeState: CustomThemeState,
+    accentColor: Color,
+    cardColor: Color,
+    borderColor: Color,
+    onOpenThemeDialog: () -> Unit,
+) {
+    val subtitle = when (themeState.backgroundMode) {
+        BackgroundMode.DEFAULT_DARK -> "Nền tối mặc định • Nhấn để chọn ảnh nền"
+        BackgroundMode.ZETA_PRESET -> "Ảnh nền Zeta • Tối ${(themeState.dimAlpha * 100).roundToInt()}% • Mờ ${themeState.blurRadiusDp.roundToInt()}"
+        BackgroundMode.CUSTOM_PHOTO -> "Ảnh từ điện thoại • Tối ${(themeState.dimAlpha * 100).roundToInt()}% • Mờ ${themeState.blurRadiusDp.roundToInt()}"
+    }
+
+    Card(
+        onClick = onOpenThemeDialog,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = cardColor),
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.End,
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
-                    text = "Giới hạn",
-                    color = TextSecondary,
-                    fontSize = 11.sp,
+                    text = "Giao diện & Hình nền",
+                    color = TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Max +$maxLimit%",
+                    text = subtitle,
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            OutlinedButton(
+                onClick = onOpenThemeDialog,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.7f)),
+            ) {
+                Text(
+                    text = "Tùy chỉnh",
                     color = accentColor,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ThemeSettingsDialog(
+    themeState: CustomThemeState,
+    errorMessage: String?,
+    onSelectMode: (BackgroundMode) -> Unit,
+    onPickPhoto: () -> Unit,
+    onDimChanged: (Float) -> Unit,
+    onBlurChanged: (Float) -> Unit,
+    onCardOpacityChanged: (Float) -> Unit,
+    onAccentSelected: (AccentPreset) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DarkSurface.copy(alpha = 0.94f),
+        titleContentColor = TextPrimary,
+        textContentColor = TextSecondary,
+        title = {
+            Text(
+                text = "Tùy chỉnh hình nền & giao diện",
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    text = "Chọn kiểu hình nền",
+                    color = TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ModeChip(
+                        label = "Mặc định",
+                        selected = themeState.backgroundMode == BackgroundMode.DEFAULT_DARK,
+                        onClick = { onSelectMode(BackgroundMode.DEFAULT_DARK) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    ModeChip(
+                        label = "Ảnh Zeta",
+                        selected = themeState.backgroundMode == BackgroundMode.ZETA_PRESET,
+                        onClick = { onSelectMode(BackgroundMode.ZETA_PRESET) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    ModeChip(
+                        label = "Ảnh máy",
+                        selected = themeState.backgroundMode == BackgroundMode.CUSTOM_PHOTO,
+                        onClick = {
+                            if (themeState.customImagePath != null) {
+                                onSelectMode(BackgroundMode.CUSTOM_PHOTO)
+                            } else {
+                                onPickPhoto()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Button(
+                    onClick = onPickPhoto,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ZetaSakuraPink,
+                        contentColor = DarkBackground,
+                    ),
+                ) {
+                    Text(
+                        text = if (themeState.customImagePath != null) {
+                            "Đổi ảnh khác từ thư viện điện thoại"
+                        } else {
+                            "Chọn ảnh nền từ điện thoại"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                    )
+                }
+
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage,
+                        color = BoostRed,
+                        fontSize = 12.sp,
+                    )
+                }
+
+                if (themeState.hasWallpaper) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Độ tối lớp phủ", color = TextPrimary, fontSize = 13.sp)
+                            Text("${(themeState.dimAlpha * 100).roundToInt()}%", color = BoostCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Slider(
+                            value = themeState.dimAlpha,
+                            onValueChange = onDimChanged,
+                            valueRange = CustomThemeState.MIN_DIM_ALPHA..CustomThemeState.MAX_DIM_ALPHA,
+                            colors = SliderDefaults.colors(
+                                thumbColor = BoostCyan,
+                                activeTrackColor = BoostCyan,
+                                inactiveTrackColor = DarkSurfaceVariant,
+                            ),
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Độ mờ hình nền (Blur)", color = TextPrimary, fontSize = 13.sp)
+                            Text("${themeState.blurRadiusDp.roundToInt()} dp", color = BoostCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Slider(
+                            value = themeState.blurRadiusDp,
+                            onValueChange = onBlurChanged,
+                            valueRange = CustomThemeState.MIN_BLUR_DP..CustomThemeState.MAX_BLUR_DP,
+                            colors = SliderDefaults.colors(
+                                thumbColor = BoostCyan,
+                                activeTrackColor = BoostCyan,
+                                inactiveTrackColor = DarkSurfaceVariant,
+                            ),
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Độ đục của thẻ (Glass)", color = TextPrimary, fontSize = 13.sp)
+                            Text("${(themeState.cardOpacity * 100).roundToInt()}%", color = BoostCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Slider(
+                            value = themeState.cardOpacity,
+                            onValueChange = onCardOpacityChanged,
+                            valueRange = CustomThemeState.MIN_CARD_OPACITY..CustomThemeState.MAX_CARD_OPACITY,
+                            colors = SliderDefaults.colors(
+                                thumbColor = BoostCyan,
+                                activeTrackColor = BoostCyan,
+                                inactiveTrackColor = DarkSurfaceVariant,
+                            ),
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Màu nhấn giao diện",
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AccentPreset.entries.forEach { preset ->
+                            val selected = themeState.accentPreset == preset
+                            val swatch = presetDisplayColor(preset)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) swatch.copy(alpha = 0.16f) else DarkSurfaceVariant)
+                                    .border(
+                                        1.dp,
+                                        if (selected) swatch else DarkOutline,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { onAccentSelected(preset) }
+                                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch),
+                                )
+                                Text(
+                                    text = preset.label.split(' ').first(),
+                                    color = if (selected) swatch else TextSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BoostCyan,
+                    contentColor = DarkBackground,
+                ),
+            ) {
+                Text("Xong", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onReset) {
+                Text("Mặc định", color = TextSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+private fun ModeChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) BoostCyan.copy(alpha = 0.2f) else DarkSurfaceVariant)
+            .border(1.dp, if (selected) BoostCyan else DarkOutline, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) BoostCyan else TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        )
     }
 }
 
@@ -440,8 +951,8 @@ private fun UpdateAvailableBanner(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        color = BoostGreen.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, BoostGreen.copy(alpha = 0.55f)),
+        color = BoostGreen.copy(alpha = 0.18f),
+        border = BorderStroke(1.dp, BoostGreen.copy(alpha = 0.65f)),
     ) {
         Row(
             modifier = Modifier
@@ -459,7 +970,7 @@ private fun UpdateAvailableBanner(
                 )
                 Text(
                     text = "Chạm để tải về và cài đè giữ nguyên cài đặt",
-                    color = TextPrimary.copy(alpha = 0.85f),
+                    color = TextPrimary.copy(alpha = 0.9f),
                     fontSize = 12.sp,
                 )
             }
@@ -481,15 +992,18 @@ private fun UpdateAvailableBanner(
 @Composable
 private fun UpdateCard(
     updateState: UpdateUiState,
+    cardColor: Color,
+    borderColor: Color,
     onOpenUpdateDialog: () -> Unit,
 ) {
-    val hasUpdate = updateState.availableRelease != null
+    val release = updateState.availableRelease
+    val hasUpdate = release != null
     Card(
         onClick = onOpenUpdateDialog,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = DarkSurface),
-        border = BorderStroke(1.dp, if (hasUpdate) BoostGreen.copy(alpha = 0.7f) else DarkOutline),
+        colors = CardDefaults.cardColors(containerColor = cardColor),
+        border = BorderStroke(1.dp, if (hasUpdate) BoostGreen.copy(alpha = 0.7f) else borderColor),
     ) {
         Row(
             modifier = Modifier
@@ -523,7 +1037,7 @@ private fun UpdateCard(
                 }
                 Text(
                     text = when {
-                        updateState.availableRelease != null -> "Có bản mới ${updateState.availableRelease.tagName} (hiện tại v${updateState.currentVersion})"
+                        release != null -> "Có bản mới ${release.tagName} (hiện tại v${updateState.currentVersion})"
                         updateState.configuredRepo.isNotBlank() -> "v${updateState.currentVersion} • GitHub: ${updateState.configuredRepo}"
                         else -> "v${updateState.currentVersion} • Chưa kết nối GitHub Releases"
                     },
@@ -539,10 +1053,10 @@ private fun UpdateCard(
             OutlinedButton(
                 onClick = onOpenUpdateDialog,
                 shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, if (hasUpdate) BoostGreen else DarkOutline),
+                border = BorderStroke(1.dp, if (hasUpdate) BoostGreen else borderColor),
             ) {
                 Text(
-                    text = if (hasUpdate) "Cài ngay" else "Thiết lập",
+                    text = if (hasUpdate) "Cài ngay" else "Kiểm tra",
                     color = if (hasUpdate) BoostGreen else BoostCyan,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -768,6 +1282,8 @@ private fun UpdateManagerDialog(
 private fun BoostDialCard(
     boosterState: BoosterState,
     accentColor: Color,
+    cardColor: Color,
+    borderColor: Color,
     onToggleBoost: () -> Unit,
 ) {
     val targetFraction = if (boosterState.isEnabled) {
@@ -784,8 +1300,8 @@ private fun BoostDialCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = DarkSurface),
-        border = BorderStroke(1.dp, DarkOutline),
+        colors = CardDefaults.cardColors(containerColor = cardColor),
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Column(
             modifier = Modifier
@@ -831,7 +1347,7 @@ private fun BoostDialCard(
                     }
 
                     drawArc(
-                        color = DarkSurfaceVariant,
+                        color = DarkSurfaceVariant.copy(alpha = 0.8f),
                         startAngle = startAngle,
                         sweepAngle = maxSweep,
                         useCenter = false,
@@ -844,7 +1360,7 @@ private fun BoostDialCard(
                         drawArc(
                             brush = Brush.sweepGradient(
                                 colors = listOf(
-                                    BoostCyan,
+                                    accentColor,
                                     accentColor,
                                     accentColor,
                                 ),
@@ -903,10 +1419,10 @@ private fun BoostDialCard(
                     .height(52.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (boosterState.isEnabled) accentColor else DarkSurfaceVariant,
+                    containerColor = if (boosterState.isEnabled) accentColor else DarkSurfaceVariant.copy(alpha = 0.85f),
                     contentColor = if (boosterState.isEnabled) DarkBackground else TextPrimary,
                 ),
-                border = if (boosterState.isEnabled) null else BorderStroke(1.dp, DarkOutline),
+                border = if (boosterState.isEnabled) null else BorderStroke(1.dp, borderColor),
             ) {
                 Text(
                     text = if (boosterState.isEnabled) "ĐANG BẬT • NHẤN ĐỂ TẮT" else "BẬT TĂNG ÂM LƯỢNG",
@@ -923,6 +1439,8 @@ private fun BoostDialCard(
 private fun BoostControlCard(
     boosterState: BoosterState,
     accentColor: Color,
+    cardColor: Color,
+    borderColor: Color,
     onBoostSliderChanged: (Int) -> Unit,
     onPresetSelected: (Int) -> Unit,
 ) {
@@ -932,8 +1450,8 @@ private fun BoostControlCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = DarkSurface),
-        border = BorderStroke(1.dp, DarkOutline),
+        colors = CardDefaults.cardColors(containerColor = cardColor),
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Column(
             modifier = Modifier
@@ -1008,8 +1526,8 @@ private fun PresetChip(
 ) {
     val bgColor = when {
         !enabled -> DarkBackground.copy(alpha = 0.4f)
-        selected -> accentColor.copy(alpha = 0.2f)
-        else -> DarkSurfaceVariant
+        selected -> accentColor.copy(alpha = 0.22f)
+        else -> DarkSurfaceVariant.copy(alpha = 0.85f)
     }
     val borderColor = when {
         !enabled -> DarkOutline.copy(alpha = 0.35f)
@@ -1044,14 +1562,16 @@ private fun PresetChip(
 @Composable
 private fun SystemVolumeCard(
     volumeState: SystemVolumeState,
+    cardColor: Color,
+    borderColor: Color,
     onSystemVolumeChanged: (Int) -> Unit,
     onToggleMute: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = DarkSurface),
-        border = BorderStroke(1.dp, DarkOutline),
+        colors = CardDefaults.cardColors(containerColor = cardColor),
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Column(
             modifier = Modifier
@@ -1081,7 +1601,7 @@ private fun SystemVolumeCard(
                 OutlinedButton(
                     onClick = onToggleMute,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, if (volumeState.isMuted) BoostRed else DarkOutline),
+                    border = BorderStroke(1.dp, if (volumeState.isMuted) BoostRed else borderColor),
                 ) {
                     Text(
                         text = if (volumeState.isMuted) "Bật tiếng" else "Tắt tiếng",
@@ -1130,8 +1650,8 @@ private fun StatusBanner(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        color = accentColor.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f)),
+        color = accentColor.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -1145,7 +1665,7 @@ private fun StatusBanner(
             )
             Text(
                 text = message,
-                color = TextPrimary.copy(alpha = 0.9f),
+                color = TextPrimary.copy(alpha = 0.92f),
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
             )
@@ -1154,12 +1674,16 @@ private fun StatusBanner(
 }
 
 @Composable
-private fun BackgroundServiceHintCard(isServiceRunning: Boolean) {
+private fun BackgroundServiceHintCard(
+    isServiceRunning: Boolean,
+    cardColor: Color,
+    borderColor: Color,
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        color = DarkSurfaceVariant.copy(alpha = 0.65f),
-        border = BorderStroke(1.dp, DarkOutline.copy(alpha = 0.7f)),
+        color = cardColor,
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),

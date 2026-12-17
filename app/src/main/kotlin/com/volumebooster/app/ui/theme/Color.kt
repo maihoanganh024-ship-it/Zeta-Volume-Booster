@@ -15,3 +15,6 @@ val BoostCyan = Color(0xFF00E5FF)
 val BoostGreen = Color(0xFF00E676)
 val BoostAmber = Color(0xFFFFB300)
 val BoostRed = Color(0xFFFF5252)
+
+val ZetaSakuraPink = Color(0xFFFF7EB6)
+val NeonPurple = Color(0xFFB388FF)

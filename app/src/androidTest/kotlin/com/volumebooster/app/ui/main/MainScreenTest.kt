@@ -33,6 +33,6 @@ class MainScreenTest {
 
         composeTestRule.onNodeWithText("Zeta Volume Booster").assertExists()
         composeTestRule.onNodeWithText("150%").assertExists()
-        composeTestRule.onNodeWithText("Đang chạy nền toàn hệ thống").assertExists()
+        composeTestRule.onNodeWithText("Đang chạy nền").assertExists()
     }
 }
