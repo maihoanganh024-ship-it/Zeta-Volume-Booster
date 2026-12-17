@@ -3,11 +3,14 @@ package com.volumebooster.app.ui.theme
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -56,41 +59,46 @@ class CustomThemeRepository(private val context: Context) {
     }
 
     /**
-     * Copies and downscales a user-picked image into app internal storage so it remains
-     * accessible across reboots without needing persistent gallery permissions.
+     * Copies the user-selected URI in a single pass to a local temp file, then decodes with
+     * ImageDecoder (API 28+, handles HEIC/AVIF/WebP/EXIF orientation) with BitmapFactory fallback.
      */
     suspend fun importCustomWallpaper(sourceUri: Uri): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            appContext.contentResolver.openInputStream(sourceUri)?.use { input ->
-                BitmapFactory.decodeStream(input, null, bounds)
-            } ?: error("Không thể đọc ảnh đã chọn.")
-
-            val maxDim = max(bounds.outWidth, bounds.outHeight)
-            if (maxDim <= 0) error("Tệp ảnh không hợp lệ.")
-
-            var sampleSize = 1
-            while (maxDim / sampleSize > MAX_WALLPAPER_DIMENSION * 2) {
-                sampleSize *= 2
+        val tempInput = File(appContext.cacheDir, "wallpaper_import_tmp.bin")
+        val tempOutput = File(appContext.filesDir, "custom_theme_bg_tmp.jpg")
+        try {
+            copyUriSinglePass(sourceUri, tempInput)
+            if (!tempInput.exists() || tempInput.length() == 0L) {
+                return@withContext Result.failure(IllegalStateException("Tệp ảnh trống hoặc không truy cập được."))
             }
 
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val decoded = appContext.contentResolver.openInputStream(sourceUri)?.use { input ->
-                BitmapFactory.decodeStream(input, null, decodeOpts)
-            } ?: error("Không thể giải mã ảnh đã chọn.")
+            val bitmap = decodeScaledBitmap(tempInput)
+                ?: return@withContext Result.failure(IllegalStateException("Định dạng ảnh không được hỗ trợ."))
 
-            val finalBitmap = scaleDownIfNeeded(decoded, MAX_WALLPAPER_DIMENSION)
-            if (finalBitmap !== decoded) {
-                decoded.recycle()
+            try {
+                FileOutputStream(tempOutput).use { out ->
+                    val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                    out.flush()
+                    if (!ok) error("Không thể lưu ảnh nền.")
+                }
+            } finally {
+                bitmap.recycle()
             }
 
             val target = customImageFile
-            FileOutputStream(target).use { out ->
-                finalBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
-                out.flush()
+            if (target.exists()) target.delete()
+            if (!tempOutput.renameTo(target)) {
+                tempOutput.copyTo(target, overwrite = true)
+                tempOutput.delete()
             }
-            finalBitmap.recycle()
-            target.absolutePath
+
+            Result.success(target.absolutePath)
+        } catch (t: Throwable) {
+            Result.failure(
+                IllegalStateException("Không thể đọc ảnh: ${t.localizedMessage ?: t.javaClass.simpleName}", t),
+            )
+        } finally {
+            runCatching { tempInput.delete() }
+            runCatching { tempOutput.delete() }
         }
     }
 
@@ -101,6 +109,72 @@ class CustomThemeRepository(private val context: Context) {
         )
         saveState(defaultState)
         return defaultState
+    }
+
+    private fun copyUriSinglePass(sourceUri: Uri, destFile: File) {
+        val resolver = appContext.contentResolver
+        val stream = runCatching { resolver.openInputStream(sourceUri) }.getOrNull()
+        if (stream != null) {
+            stream.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, bufferSize = 16 * 1024)
+                    output.flush()
+                }
+            }
+            return
+        }
+
+        val pfd = resolver.openFileDescriptor(sourceUri, "r")
+            ?: error("Trình quản lý tệp không cấp quyền đọc ảnh này.")
+        pfd.use { descriptor ->
+            FileInputStream(descriptor.fileDescriptor).use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, bufferSize = 16 * 1024)
+                    output.flush()
+                }
+            }
+        }
+    }
+
+    private fun decodeScaledBitmap(file: File): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decodedByImageDecoder = runCatching {
+                val source = ImageDecoder.createSource(file)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val width = info.size.width
+                    val height = info.size.height
+                    val longest = max(width, height)
+                    if (longest > MAX_WALLPAPER_DIMENSION) {
+                        val scale = MAX_WALLPAPER_DIMENSION.toFloat() / longest.toFloat()
+                        val targetW = (width * scale).roundToInt().coerceAtLeast(1)
+                        val targetH = (height * scale).roundToInt().coerceAtLeast(1)
+                        decoder.setTargetSize(targetW, targetH)
+                    }
+                }
+            }.getOrNull()
+            if (decodedByImageDecoder != null) {
+                return decodedByImageDecoder
+            }
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val maxDim = max(bounds.outWidth, bounds.outHeight)
+        if (maxDim <= 0) return null
+
+        var sampleSize = 1
+        while (maxDim / sampleSize > MAX_WALLPAPER_DIMENSION * 2) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+        val finalBitmap = scaleDownIfNeeded(decoded, MAX_WALLPAPER_DIMENSION)
+        if (finalBitmap !== decoded) {
+            decoded.recycle()
+        }
+        return finalBitmap
     }
 
     private fun scaleDownIfNeeded(bitmap: Bitmap, maxDimension: Int): Bitmap {

@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -139,7 +140,7 @@ fun VolumeBoosterScreen(
     }
 
     val wallpaperPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent(),
+        contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
             viewModel.importCustomWallpaper(uri)
@@ -257,7 +258,11 @@ fun VolumeBoosterScreen(
             themeState = themeState,
             errorMessage = themeError,
             onSelectMode = viewModel::setBackgroundMode,
-            onPickPhoto = { wallpaperPickerLauncher.launch("image/*") },
+            onPickPhoto = {
+                wallpaperPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            },
             onDimChanged = viewModel::setDimAlpha,
             onBlurChanged = viewModel::setBlurRadiusDp,
             onCardOpacityChanged = viewModel::setCardOpacity,
