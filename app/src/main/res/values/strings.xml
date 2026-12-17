@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Zeta Volume Booster</string>
+    <string name="notification_channel_name">Tăng âm lượng chạy nền</string>
+    <string name="notification_channel_description">Hiển thị trạng thái và cho phép tắt nhanh chế độ tăng âm lượng toàn hệ thống.</string>
+    <string name="notification_title">Zeta Volume Booster đang hoạt động</string>
+    <string name="notification_stop_action">Tắt Boost</string>
+</resources>
