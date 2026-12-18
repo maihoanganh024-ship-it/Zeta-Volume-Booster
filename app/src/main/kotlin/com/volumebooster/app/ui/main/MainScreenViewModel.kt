@@ -6,11 +6,14 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.volumebooster.app.BuildConfig
+import com.volumebooster.app.audio.AudioVisualizerEngine
 import com.volumebooster.app.audio.BoosterCalculator
 import com.volumebooster.app.audio.BoosterState
 import com.volumebooster.app.audio.BoosterStateHolder
 import com.volumebooster.app.audio.SystemVolumeController
 import com.volumebooster.app.audio.SystemVolumeState
+import com.volumebooster.app.audio.VisualizerStyle
+import com.volumebooster.app.audio.VisualizerUiState
 import com.volumebooster.app.service.VolumeBoosterService
 import com.volumebooster.app.ui.theme.AccentPreset
 import com.volumebooster.app.ui.theme.BackgroundMode
@@ -43,11 +46,13 @@ data class UpdateUiState(
 class VolumeBoosterViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val volumeController = SystemVolumeController(appContext)
+    private val visualizerEngine = AudioVisualizerEngine(appContext)
     private val updateManager = GitHubUpdateManager(appContext)
     private val themeRepository = CustomThemeRepository(appContext)
 
     val boosterState: StateFlow<BoosterState> = BoosterStateHolder.state
     val systemVolumeState: StateFlow<SystemVolumeState> = volumeController.volumeState
+    val visualizerState: StateFlow<VisualizerUiState> = visualizerEngine.uiState
 
     private val _themeState = MutableStateFlow(themeRepository.loadState())
     val themeState: StateFlow<CustomThemeState> = _themeState.asStateFlow()
@@ -144,6 +149,26 @@ class VolumeBoosterViewModel(application: Application) : AndroidViewModel(applic
 
     fun refreshSystemVolume() {
         volumeController.refresh()
+    }
+
+    fun onScreenStarted() {
+        visualizerEngine.onForegroundStart()
+    }
+
+    fun onScreenStopped() {
+        visualizerEngine.onForegroundStop()
+    }
+
+    fun setVisualizerEnabled(enabled: Boolean) {
+        visualizerEngine.setEnabled(enabled)
+    }
+
+    fun setVisualizerStyle(style: VisualizerStyle) {
+        visualizerEngine.setStyle(style)
+    }
+
+    fun onVisualizerPermissionChanged() {
+        visualizerEngine.onPermissionChanged()
     }
 
     fun setBackgroundMode(mode: BackgroundMode) {
@@ -381,6 +406,7 @@ class VolumeBoosterViewModel(application: Application) : AndroidViewModel(applic
 
     override fun onCleared() {
         downloadJob?.cancel()
+        visualizerEngine.release()
         volumeController.stopObserving()
         super.onCleared()
     }

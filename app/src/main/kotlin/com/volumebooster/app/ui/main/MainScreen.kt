@@ -10,7 +10,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -60,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -67,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -85,6 +89,8 @@ import com.volumebooster.app.R
 import com.volumebooster.app.audio.BoostSafetyLevel
 import com.volumebooster.app.audio.BoosterState
 import com.volumebooster.app.audio.SystemVolumeState
+import com.volumebooster.app.audio.VisualizerStyle
+import com.volumebooster.app.audio.VisualizerUiState
 import com.volumebooster.app.ui.theme.AccentPreset
 import com.volumebooster.app.ui.theme.BackgroundMode
 import com.volumebooster.app.ui.theme.BoostAmber
@@ -114,6 +120,7 @@ fun VolumeBoosterScreen(
 ) {
     val boosterState by viewModel.boosterState.collectAsStateWithLifecycle()
     val volumeState by viewModel.systemVolumeState.collectAsStateWithLifecycle()
+    val visualizerState by viewModel.visualizerState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val themeState by viewModel.themeState.collectAsStateWithLifecycle()
     val themeError by viewModel.themeError.collectAsStateWithLifecycle()
@@ -147,17 +154,35 @@ fun VolumeBoosterScreen(
         }
     }
 
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            viewModel.setVisualizerEnabled(true)
+        }
+        viewModel.onVisualizerPermissionChanged()
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshSystemVolume()
-                viewModel.onResumeCheckPendingInstall { intent ->
-                    runCatching { context.startActivity(intent) }
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.onScreenStarted()
+                Lifecycle.Event.ON_STOP -> viewModel.onScreenStopped()
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.refreshSystemVolume()
+                    viewModel.onVisualizerPermissionChanged()
+                    viewModel.onResumeCheckPendingInstall { intent ->
+                        runCatching { context.startActivity(intent) }
+                    }
                 }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            viewModel.onScreenStopped()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     fun requestEnableBoost(targetPercent: Int?) {
@@ -187,6 +212,7 @@ fun VolumeBoosterScreen(
     VolumeBoosterContent(
         boosterState = boosterState,
         volumeState = volumeState,
+        visualizerState = visualizerState,
         updateState = updateState,
         themeState = themeState,
         onToggleBoost = {
@@ -212,6 +238,17 @@ fun VolumeBoosterScreen(
         },
         onSystemVolumeChanged = viewModel::setSystemVolumePercent,
         onToggleMute = viewModel::toggleMute,
+        onToggleVisualizer = { enabled ->
+            if (enabled && !visualizerState.hasAudioPermission) {
+                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            } else {
+                viewModel.setVisualizerEnabled(enabled)
+            }
+        },
+        onRequestVisualizerPermission = {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        },
+        onSelectVisualizerStyle = viewModel::setVisualizerStyle,
         onOpenLimitSettings = { showLimitDialog = true },
         onOpenThemeDialog = { showThemeDialog = true },
         onOpenUpdateDialog = { showUpdateDialog = true },
@@ -295,6 +332,7 @@ fun VolumeBoosterScreen(
 fun VolumeBoosterContent(
     boosterState: BoosterState,
     volumeState: SystemVolumeState,
+    visualizerState: VisualizerUiState = VisualizerUiState(),
     updateState: UpdateUiState = UpdateUiState(),
     themeState: CustomThemeState = CustomThemeState(),
     onToggleBoost: () -> Unit,
@@ -302,6 +340,9 @@ fun VolumeBoosterContent(
     onBoostSliderChanged: (Int) -> Unit,
     onSystemVolumeChanged: (Int) -> Unit,
     onToggleMute: () -> Unit,
+    onToggleVisualizer: (Boolean) -> Unit = {},
+    onRequestVisualizerPermission: () -> Unit = {},
+    onSelectVisualizerStyle: (VisualizerStyle) -> Unit = {},
     onOpenLimitSettings: () -> Unit,
     onOpenThemeDialog: () -> Unit = {},
     onOpenUpdateDialog: () -> Unit = {},
@@ -346,6 +387,12 @@ fun VolumeBoosterContent(
                 accentColor = accentColor,
                 cardColor = cardContainerColor,
                 borderColor = cardBorderColor,
+                bassEnergy = if (visualizerState.isEnabled && visualizerState.isCapturing) {
+                    visualizerState.frame.bassEnergy
+                } else {
+                    0f
+                },
+                beatTick = visualizerState.frame.beatTick,
                 onOpenThemeDialog = onOpenThemeDialog,
                 onOpenLimitSettings = onOpenLimitSettings,
             )
@@ -361,10 +408,21 @@ fun VolumeBoosterContent(
 
             BoostDialCard(
                 boosterState = boosterState,
+                visualizerState = visualizerState,
                 accentColor = accentColor,
                 cardColor = cardContainerColor,
                 borderColor = cardBorderColor,
                 onToggleBoost = onToggleBoost,
+            )
+
+            AudioVisualizerCard(
+                visualizerState = visualizerState,
+                accentColor = accentColor,
+                cardColor = cardContainerColor,
+                borderColor = cardBorderColor,
+                onToggleVisualizer = onToggleVisualizer,
+                onRequestPermission = onRequestVisualizerPermission,
+                onSelectStyle = onSelectVisualizerStyle,
             )
 
             AnimatedVisibility(visible = boosterState.errorMessage != null) {
@@ -525,9 +583,34 @@ private fun TopHeader(
     accentColor: Color,
     cardColor: Color,
     borderColor: Color,
+    bassEnergy: Float,
+    beatTick: Long,
     onOpenThemeDialog: () -> Unit,
     onOpenLimitSettings: () -> Unit,
 ) {
+    val avatarScale by animateFloatAsState(
+        targetValue = 1f + (bassEnergy * 0.18f),
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "avatarBounce",
+    )
+    val tiltDirection = if (beatTick % 2L == 0L) 1f else -1f
+    val avatarTilt by animateFloatAsState(
+        targetValue = if (bassEnergy > 0.08f) tiltDirection * bassEnergy * 9f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "avatarTilt",
+    )
+    val glowAlpha by animateFloatAsState(
+        targetValue = (bassEnergy * 0.65f).coerceIn(0f, 0.65f),
+        animationSpec = tween(durationMillis = 90),
+        label = "avatarGlow",
+    )
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -538,16 +621,47 @@ private fun TopHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.zeta_avatar),
-                contentDescription = "Zeta Volume Booster Avatar",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .border(2.dp, accentColor, CircleShape)
-                    .clickable(onClick = onOpenThemeDialog),
-            )
+            Box(
+                modifier = Modifier.size(52.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (glowAlpha > 0.02f) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .graphicsLayer {
+                                val ringScale = 1f + bassEnergy * 0.28f
+                                scaleX = ringScale
+                                scaleY = ringScale
+                            }
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        ZetaSakuraPink.copy(alpha = glowAlpha),
+                                        accentColor.copy(alpha = glowAlpha * 0.4f),
+                                        Color.Transparent,
+                                    ),
+                                ),
+                            ),
+                    )
+                }
+                Image(
+                    painter = painterResource(id = R.drawable.zeta_avatar),
+                    contentDescription = "Zeta Volume Booster Avatar",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .graphicsLayer {
+                            scaleX = avatarScale
+                            scaleY = avatarScale
+                            rotationZ = avatarTilt
+                        }
+                        .clip(CircleShape)
+                        .border(2.dp, if (bassEnergy > 0.35f) ZetaSakuraPink else accentColor, CircleShape)
+                        .clickable(onClick = onOpenThemeDialog),
+                )
+            }
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = "Zeta Volume Booster",
@@ -1286,6 +1400,7 @@ private fun UpdateManagerDialog(
 @Composable
 private fun BoostDialCard(
     boosterState: BoosterState,
+    visualizerState: VisualizerUiState,
     accentColor: Color,
     cardColor: Color,
     borderColor: Color,
@@ -1302,6 +1417,12 @@ private fun BoostDialCard(
         label = "dialSweep",
     )
 
+    val showRadialRing = visualizerState.isEnabled &&
+        visualizerState.isCapturing &&
+        visualizerState.style != VisualizerStyle.BARS_ONLY
+    val spectrumBars = visualizerState.frame.bars
+    val bassEnergy = if (showRadialRing) visualizerState.frame.bassEnergy else 0f
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -1315,40 +1436,90 @@ private fun BoostDialCard(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
-                modifier = Modifier.size(224.dp),
+                modifier = Modifier.size(240.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val strokeWidth = 18.dp.toPx()
-                    val inset = strokeWidth / 2f + 12.dp.toPx()
+                    val inset = strokeWidth / 2f + 22.dp.toPx()
                     val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
                     val topLeft = Offset(inset, inset)
                     val startAngle = 135f
                     val maxSweep = 270f
-
                     val center = Offset(size.width / 2f, size.height / 2f)
-                    val tickOuterRadius = size.minDimension / 2f - 2.dp.toPx()
-                    val tickInnerRadius = tickOuterRadius - 6.dp.toPx()
-                    val totalTicks = 24
-                    for (i in 0..totalTicks) {
-                        val angleDeg = startAngle + (maxSweep * i / totalTicks)
-                        val angleRad = Math.toRadians(angleDeg.toDouble())
-                        val isLit = (i.toFloat() / totalTicks) <= animatedFraction && boosterState.isEnabled
-                        val start = Offset(
-                            x = center.x + (tickInnerRadius * cos(angleRad)).toFloat(),
-                            y = center.y + (tickInnerRadius * sin(angleRad)).toFloat(),
+
+                    // Bass-reactive radial glow behind the dial center
+                    if (bassEnergy > 0.04f) {
+                        val pulseRadius = (size.minDimension * 0.34f) * (1f + bassEnergy * 0.25f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    ZetaSakuraPink.copy(alpha = (bassEnergy * 0.30f).coerceIn(0f, 0.30f)),
+                                    accentColor.copy(alpha = (bassEnergy * 0.14f).coerceIn(0f, 0.14f)),
+                                    Color.Transparent,
+                                ),
+                                center = center,
+                                radius = pulseRadius,
+                            ),
+                            radius = pulseRadius,
+                            center = center,
                         )
-                        val end = Offset(
-                            x = center.x + (tickOuterRadius * cos(angleRad)).toFloat(),
-                            y = center.y + (tickOuterRadius * sin(angleRad)).toFloat(),
-                        )
-                        drawLine(
-                            color = if (isLit) accentColor.copy(alpha = 0.85f) else DarkOutline,
-                            start = start,
-                            end = end,
-                            strokeWidth = if (i % 6 == 0) 2.5.dp.toPx() else 1.5.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
+                    }
+
+                    // Audio-reactive radial spectrum rays around the outer ring
+                    if (showRadialRing && spectrumBars.isNotEmpty()) {
+                        val rayCount = 36
+                        val baseRadius = size.minDimension / 2f - 18.dp.toPx()
+                        val maxRayLen = 17.dp.toPx()
+                        for (i in 0 until rayCount) {
+                            val angleDeg = -90f + (360f * i / rayCount)
+                            val angleRad = Math.toRadians(angleDeg.toDouble())
+                            // Mirror spectrum symmetrically around top/bottom
+                            val barIdx = (i % spectrumBars.size)
+                            val level = spectrumBars[barIdx]
+                            val rayLen = 2.dp.toPx() + (level * maxRayLen)
+                            val start = Offset(
+                                x = center.x + (baseRadius * cos(angleRad)).toFloat(),
+                                y = center.y + (baseRadius * sin(angleRad)).toFloat(),
+                            )
+                            val end = Offset(
+                                x = center.x + ((baseRadius + rayLen) * cos(angleRad)).toFloat(),
+                                y = center.y + ((baseRadius + rayLen) * sin(angleRad)).toFloat(),
+                            )
+                            val rayColor = if (level > 0.55f) ZetaSakuraPink else accentColor
+                            drawLine(
+                                color = rayColor.copy(alpha = (0.25f + level * 0.75f).coerceIn(0.25f, 1f)),
+                                start = start,
+                                end = end,
+                                strokeWidth = 3.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                    } else {
+                        // Static tick marks when radial visualizer is off
+                        val tickOuterRadius = size.minDimension / 2f - 12.dp.toPx()
+                        val tickInnerRadius = tickOuterRadius - 6.dp.toPx()
+                        val totalTicks = 24
+                        for (i in 0..totalTicks) {
+                            val angleDeg = startAngle + (maxSweep * i / totalTicks)
+                            val angleRad = Math.toRadians(angleDeg.toDouble())
+                            val isLit = (i.toFloat() / totalTicks) <= animatedFraction && boosterState.isEnabled
+                            val start = Offset(
+                                x = center.x + (tickInnerRadius * cos(angleRad)).toFloat(),
+                                y = center.y + (tickInnerRadius * sin(angleRad)).toFloat(),
+                            )
+                            val end = Offset(
+                                x = center.x + (tickOuterRadius * cos(angleRad)).toFloat(),
+                                y = center.y + (tickOuterRadius * sin(angleRad)).toFloat(),
+                            )
+                            drawLine(
+                                color = if (isLit) accentColor.copy(alpha = 0.85f) else DarkOutline,
+                                start = start,
+                                end = end,
+                                strokeWidth = if (i % 6 == 0) 2.5.dp.toPx() else 1.5.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
                     }
 
                     drawArc(
@@ -1435,6 +1606,227 @@ private fun BoostDialCard(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.5.sp,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioVisualizerCard(
+    visualizerState: VisualizerUiState,
+    accentColor: Color,
+    cardColor: Color,
+    borderColor: Color,
+    onToggleVisualizer: (Boolean) -> Unit,
+    onRequestPermission: () -> Unit,
+    onSelectStyle: (VisualizerStyle) -> Unit,
+) {
+    val frame = visualizerState.frame
+    val bassPct = (frame.bassEnergy * 100f).roundToInt().coerceIn(0, 100)
+    val showBars = visualizerState.isEnabled &&
+        visualizerState.isCapturing &&
+        visualizerState.style != VisualizerStyle.RING_ONLY
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = cardColor),
+        border = BorderStroke(
+            1.dp,
+            if (visualizerState.isCapturing && frame.bassEnergy > 0.35f) {
+                ZetaSakuraPink.copy(alpha = 0.65f)
+            } else {
+                borderColor
+            },
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Sóng nhạc theo Bass",
+                            color = TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (visualizerState.isCapturing) {
+                            Text(
+                                text = "BASS $bassPct%",
+                                color = if (bassPct >= 45) ZetaSakuraPink else accentColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        (if (bassPct >= 45) ZetaSakuraPink else accentColor).copy(alpha = 0.16f),
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = when {
+                            !visualizerState.hasAudioPermission -> "Cấp quyền để sóng nhạc & Avatar Zeta nhảy theo nhạc"
+                            !visualizerState.isEnabled -> "Đang tắt • Bật để Avatar & sóng nhảy theo nhạc"
+                            visualizerState.errorMessage != null -> "Không thể kết nối bộ đọc sóng nhạc"
+                            frame.overallEnergy > 0.02f -> "Đang bắt nhịp âm thanh trực tiếp"
+                            else -> "Mở YouTube / Spotify / TikTok để xem sóng nhảy"
+                        },
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Switch(
+                    checked = visualizerState.isEnabled && visualizerState.hasAudioPermission,
+                    onCheckedChange = onToggleVisualizer,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = DarkBackground,
+                        checkedTrackColor = ZetaSakuraPink,
+                    ),
+                )
+            }
+
+            if (!visualizerState.hasAudioPermission) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = DarkSurfaceVariant.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, DarkOutline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Android yêu cầu quyền Âm thanh (RECORD_AUDIO) để đọc tần số nhạc đang phát cho hiệu ứng sóng và Avatar nhún nhảy. Ứng dụng hoàn toàn không ghi âm hay lưu tiếng.",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                        )
+                        Button(
+                            onClick = onRequestPermission,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ZetaSakuraPink,
+                                contentColor = DarkBackground,
+                            ),
+                        ) {
+                            Text("Cấp quyền bật sóng nhạc & Avatar nhảy", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+                }
+            } else if (visualizerState.errorMessage != null && visualizerState.isEnabled) {
+                Text(
+                    text = visualizerState.errorMessage,
+                    color = BoostAmber,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
+            } else if (visualizerState.isEnabled) {
+                if (showBars) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(84.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DarkBackground.copy(alpha = 0.45f))
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                    ) {
+                        val bars = frame.bars
+                        val peaks = frame.peaks
+                        val count = bars.size.coerceAtLeast(1)
+                        val gap = 4.dp.toPx()
+                        val totalGap = gap * (count - 1)
+                        val barWidth = ((size.width - totalGap) / count).coerceAtLeast(3.dp.toPx())
+                        val maxHeight = size.height
+
+                        val barBrush = Brush.verticalGradient(
+                            colors = listOf(
+                                ZetaSakuraPink,
+                                accentColor,
+                                BoostCyan.copy(alpha = 0.7f),
+                            ),
+                        )
+
+                        for (i in 0 until count) {
+                            val level = bars[i].coerceIn(0f, 1f)
+                            val barHeight = (maxHeight * level).coerceAtLeast(3.dp.toPx())
+                            val x = i * (barWidth + gap)
+                            val topY = maxHeight - barHeight
+
+                            drawRoundRect(
+                                brush = barBrush,
+                                topLeft = Offset(x, topY),
+                                size = Size(barWidth, barHeight),
+                                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                                alpha = if (level > 0.02f) 0.95f else 0.22f,
+                            )
+
+                            val peakVal = peaks.getOrElse(i) { 0f }
+                            if (peakVal > 0.04f) {
+                                val peakY = (maxHeight - maxHeight * peakVal - 3.dp.toPx()).coerceAtLeast(0f)
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    topLeft = Offset(x, peakY),
+                                    size = Size(barWidth, 2.5.dp.toPx()),
+                                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    VisualizerStyle.entries.forEach { style ->
+                        val selected = visualizerState.style == style
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (selected) ZetaSakuraPink.copy(alpha = 0.2f) else DarkSurfaceVariant.copy(alpha = 0.8f),
+                                )
+                                .border(
+                                    1.dp,
+                                    if (selected) ZetaSakuraPink else DarkOutline,
+                                    RoundedCornerShape(10.dp),
+                                )
+                                .clickable { onSelectStyle(style) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = style.label,
+                                color = if (selected) ZetaSakuraPink else TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

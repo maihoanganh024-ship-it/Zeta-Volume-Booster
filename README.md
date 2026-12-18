@@ -8,6 +8,7 @@
 - **Điều khiển nhanh trên thanh thông báo**: Hiển thị mức khuếch đại hiện tại (`+%` / `+dB`) và nút **Tắt Boost** 1 chạm.
 - **Giao diện trực quan hiện đại**: Đồng hồ đo mức khuếch đại đổi màu theo ngưỡng an toàn, nút chọn nhanh (`Tắt`, `+25%`, `+50%`, `+75%`, `+100%`), tùy chỉnh giới hạn an toàn tối đa (`+60%`, `+80%`, `+100%`).
 - **Tùy chỉnh hình nền (Custom Theme)**: Chọn ảnh từ thư viện điện thoại hoặc dùng ảnh nền Zeta có sẵn toàn màn hình, tùy chỉnh độ tối lớp phủ, độ mờ (Blur), độ trong suốt thẻ kính (Glass) và màu nhấn giao diện.
+- **Sóng nhạc trực tiếp & Avatar Zeta nhún nhảy (Live Visualizer)**: Bắt nhịp tần số âm thanh hệ thống theo thời gian thực với 24 cột sóng có đỉnh peak rơi mượt, vòng sóng tỏa tròn quanh đồng hồ và Avatar Zeta nảy + lắc theo nhịp bass.
 - **Đồng bộ âm lượng Media 2 chiều**: Tự động cập nhật theo nút tăng/giảm âm lượng vật lý trên điện thoại.
 - **Tự cập nhật qua GitHub Releases**: Tự kiểm tra bản mới khi mở ứng dụng, tải file APK có thanh tiến trình và hỗ trợ cài đè giữ nguyên cài đặt cũ.
 
