@@ -6,7 +6,7 @@
 
 - **Khuếch đại âm lượng toàn hệ thống chạy nền**: Sử dụng `LoudnessEnhancer` kết hợp Foreground Service (`mediaPlayback`), duy trì âm lượng lớn khi dùng YouTube, Spotify, TikTok hoặc tắt màn hình.
 - **Điều khiển nhanh trên thanh thông báo**: Hiển thị mức khuếch đại hiện tại (`+%` / `+dB`) và nút **Tắt Boost** 1 chạm.
-- **Giao diện trực quan hiện đại**: Đồng hồ đo mức khuếch đại đổi màu theo ngưỡng an toàn, nút chọn nhanh (`Tắt`, `+25%`, `+50%`, `+75%`, `+100%`), tùy chỉnh giới hạn an toàn tối đa (`+60%`, `+80%`, `+100%`).
+- **Giao diện Obsidian Glass 3 tab (UI Remake v1.3.0)**: Thanh điều hướng nổi (Floating Pill Bottom Nav) gồm **Boost**, **Sóng nhạc** và **Cài đặt**, bộ icon vector đồng nhất, typography tabular numerals không giật số, đồng hồ đo kèm vòng sóng FFT và nút chọn nhanh tối ưu vùng chạm `48dp`.
 - **Tùy chỉnh hình nền (Custom Theme)**: Chọn ảnh từ thư viện điện thoại hoặc dùng ảnh nền Zeta có sẵn toàn màn hình, tùy chỉnh độ tối lớp phủ, độ mờ (Blur), độ trong suốt thẻ kính (Glass) và màu nhấn giao diện.
 - **Sóng nhạc trực tiếp & Avatar Zeta nhún nhảy (Live Visualizer)**: Bắt nhịp tần số âm thanh hệ thống theo thời gian thực với 24 cột sóng có đỉnh peak rơi mượt, vòng sóng tỏa tròn quanh đồng hồ và Avatar Zeta nảy + lắc theo nhịp bass.
 - **Đồng bộ âm lượng Media 2 chiều**: Tự động cập nhật theo nút tăng/giảm âm lượng vật lý trên điện thoại.
